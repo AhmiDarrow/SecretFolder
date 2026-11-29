@@ -75,7 +75,7 @@ Installed builds can update themselves: **About → Check for updates**, then **
 
 ### From source
 
-SecretFolder 1.0 and later is the Rust app in `remedyui/`, built on RemedyUI. RemedyUI is not public yet, so building from source needs a checkout of it: `remedyui/Cargo.toml` finds it in a `Projects/RemedyUI` folder next to the `SecretFolder` folder.
+SecretFolder 1.0 and later is the Rust app in `remedyui/`, built on RemedyUI. Cargo fetches the pinned RemedyUI release from GitHub.
 
 ```bash
 cd SecretFolder/remedyui

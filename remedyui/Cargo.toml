@@ -1,6 +1,6 @@
 [package]
 name = "secretfolder"
-version = "1.0.1"
+version = "1.0.2"
 description = "Encrypted folder vault, on RemedyUI"
 edition = "2024"
 rust-version = "1.96"
@@ -15,8 +15,8 @@ name = "SecretFolder"
 path = "src/main.rs"
 
 [dependencies]
-# RemedyUI (sibling checkout).
-remedy-ui = { path = "../../Projects/RemedyUI/crates/remedy-ui", features = ["data", "image", "svg", "update"] }
+# RemedyUI is pinned to the same release in every dependency.
+remedy-ui = { git = "https://github.com/AhmiDarrow/RemedyUI", tag = "v1.3.1", features = ["data", "image", "svg", "update"] }
 # The vault, shared with the Tauri app (same versions as its lockfile).
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -33,7 +33,7 @@ hex = "=0.4.3"
 mime_guess = "=2.0.5"
 
 [dev-dependencies]
-remedy-ui = { path = "../../Projects/RemedyUI/crates/remedy-ui", features = ["data", "image", "svg", "update", "devtools", "headless"] }
+remedy-ui = { git = "https://github.com/AhmiDarrow/RemedyUI", tag = "v1.3.1", features = ["data", "image", "svg", "update", "devtools", "headless"] }
 tempfile = "=3.27.0"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
