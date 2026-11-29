@@ -560,13 +560,13 @@ fn dragging_moves_items_and_files_from_other_apps_import() {
     assert_eq!(d.st.folder.get_untracked().ok().flatten(), Some(inbox));
     let note = centre(&d.row("Untitled.txt"));
     let vault_crumb = d.node("Vault", Action::Click);
+    // Accessibility bounds are relative to their parent. The pointer uses window coordinates.
     let b = d
-        .trees
-        .get(&d.win())
-        .and_then(|t| t.get(&vault_crumb))
-        .and_then(|n| n.bounds())
+        .ui()
+        .element_by_node_id(vault_crumb.0)
+        .and_then(|e| e.bounds())
         .expect("crumb bounds");
-    let crumb = Point::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    let crumb = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
     d.pointer(note, PointerPhase::Down, true);
     d.pointer(Point::new(note.x, note.y + 10.0), PointerPhase::Move, true);
     d.pointer(crumb, PointerPhase::Move, true);
