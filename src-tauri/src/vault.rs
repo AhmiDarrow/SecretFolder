@@ -815,7 +815,11 @@ impl Vault {
         match self.persist() {
             Ok(backup_refreshed) => {
                 if backup_refreshed {
-                    self.prune_blob_revisions(id, Some(&revision), previous.blob_revision.as_deref());
+                    self.prune_blob_revisions(
+                        id,
+                        Some(&revision),
+                        previous.blob_revision.as_deref(),
+                    );
                 }
                 Ok(preview)
             }
@@ -967,10 +971,13 @@ impl Vault {
         let prefix = format!("{id}.");
         for entry in blobs.flatten() {
             let name = entry.file_name();
-            if let Some(revision) = name
+            let Some(revision) = name
                 .to_str()
                 .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".bin"))
-                && Uuid::parse_str(revision).is_ok()
+            else {
+                continue;
+            };
+            if Uuid::parse_str(revision).is_ok()
                 && Some(revision) != live
                 && Some(revision) != backup
             {
@@ -979,7 +986,13 @@ impl Vault {
         }
     }
 
-    fn write_blob(&self, id: &str, revision: Option<&str>, key: &MasterKey, data: &[u8]) -> AppResult<()> {
+    fn write_blob(
+        &self,
+        id: &str,
+        revision: Option<&str>,
+        key: &MasterKey,
+        data: &[u8],
+    ) -> AppResult<()> {
         let aad = blob_aad(id, revision);
         let ct = crypto::encrypt(key, data, &aad)?;
         atomic_write(&self.blob_path(id, revision), &ct)
@@ -1852,7 +1865,9 @@ mod tests {
         let item = v.create_text("note.txt", "original", None).unwrap();
         let tmp = dir.path().join("vault.json.tmp");
         fs::create_dir(&tmp).unwrap();
-        assert!(v.update_text(&item.id, Some("renamed.txt".into()), "replacement".into()).is_err());
+        assert!(v
+            .update_text(&item.id, Some("renamed.txt".into()), "replacement".into())
+            .is_err());
         fs::remove_dir(&tmp).unwrap();
         let saved = v.get_item(&item.id).unwrap();
         assert_eq!(saved.name, "note.txt");
