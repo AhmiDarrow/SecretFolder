@@ -57,6 +57,7 @@ pub struct Folder {
     pub crumbs: Signal<Vec<ItemPreview>>,
     /// The text editor has edits not yet saved.
     pub dirty: Signal<bool>,
+    pub text_editor_id: Signal<Option<String>>,
     /// Bumped whenever the vault's contents change (the explorer reloads what it shows).
     pub changed: Signal<u64>,
     locking: Cell<bool>,
@@ -184,6 +185,7 @@ pub fn start_at(app: &App, vault_root: Option<std::path::PathBuf>) -> St {
         items: Signal::new(Vec::new()),
         crumbs: Signal::new(Vec::new()),
         dirty: Signal::new(false),
+        text_editor_id: Signal::new(None),
         changed: Signal::new(0),
         locking: Cell::new(false),
     });
@@ -311,6 +313,7 @@ pub fn lock(st: &St) {
     st.app.clear_secret();
     st.recovery_key.borrow_mut().take();
     st.dirty.set(false);
+    st.text_editor_id.set(None);
     st.folder.set(None);
     st.error.set(None);
     st.locking.set(false);

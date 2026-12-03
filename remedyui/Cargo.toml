@@ -1,6 +1,6 @@
 [package]
 name = "secretfolder"
-version = "1.0.2"
+version = "1.0.3"
 description = "Encrypted folder vault, on RemedyUI"
 edition = "2024"
 rust-version = "1.96"

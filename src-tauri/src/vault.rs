@@ -139,6 +139,9 @@ struct ItemPlain {
     parent_id: Option<String>,
     created_at: String,
     updated_at: String,
+    // Older vaults use the original blob at <id>.bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blob_revision: Option<String>,
 }
 
 struct Session {
@@ -609,7 +612,7 @@ impl Vault {
             });
         }
         let key = &s.key;
-        let raw = self.read_blob(id, key)?;
+        let raw = self.read_blob(&meta, key)?;
 
         let (text, data_url) = match meta.kind {
             ItemKind::Text => {
@@ -664,6 +667,7 @@ impl Vault {
             parent_id: parent,
             created_at: now.clone(),
             updated_at: now,
+            blob_revision: None,
         };
         {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
@@ -737,7 +741,7 @@ impl Vault {
 
         {
             let s = self.session.as_ref().ok_or(AppError::Locked)?;
-            self.write_blob(&id, &s.key, &data)?;
+            self.write_blob(&id, None, &s.key, &data)?;
         }
 
         let plain = ItemPlain {
@@ -749,13 +753,20 @@ impl Vault {
             parent_id: parent,
             created_at: now.clone(),
             updated_at: now,
+            blob_revision: None,
         };
 
         {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
             s.items.insert(id.clone(), plain.clone());
         }
-        self.persist()?;
+        if let Err(error) = self.persist() {
+            if let Some(session) = &mut self.session {
+                session.items.remove(&id);
+            }
+            let _ = fs::remove_file(self.blob_path(&id, None));
+            return Err(error);
+        }
 
         Ok(item_to_preview(&plain))
     }
@@ -776,14 +787,18 @@ impl Vault {
         // update must never overwrite an image/binary payload with text.
         let new_name = name.as_deref().map(sanitize_name).transpose()?;
         let data = body.into_bytes();
-        {
+        let revision = Uuid::new_v4().to_string();
+        let previous = {
             let s = self.session.as_ref().ok_or(AppError::Locked)?;
             let item = s.items.get(id).ok_or(AppError::NotFound)?;
             if item.kind != ItemKind::Text {
                 return Err(AppError::Message("item is not a text file".into()));
             }
-            self.write_blob(id, &s.key, &data)?;
-        }
+            // The live and backup indexes still reference their existing blobs until
+            // the new index is durable. Never overwrite either referenced payload.
+            self.write_blob(id, Some(&revision), &s.key, &data)?;
+            item.clone()
+        };
 
         let preview = {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
@@ -794,10 +809,24 @@ impl Vault {
             item.size = data.len() as u64;
             item.mime = "text/plain".into();
             item.updated_at = Utc::now().to_rfc3339();
+            item.blob_revision = Some(revision.clone());
             item_to_preview(item)
         };
-        self.persist()?;
-        Ok(preview)
+        match self.persist() {
+            Ok(backup_refreshed) => {
+                if backup_refreshed {
+                    self.prune_blob_revisions(id, Some(&revision), previous.blob_revision.as_deref());
+                }
+                Ok(preview)
+            }
+            Err(error) => {
+                if let Some(session) = &mut self.session {
+                    session.items.insert(id.to_owned(), previous);
+                }
+                let _ = fs::remove_file(self.blob_path(id, Some(&revision)));
+                Err(error)
+            }
+        }
     }
 
     pub fn rename_item(&mut self, id: &str, name: &str) -> AppResult<ItemPreview> {
@@ -866,8 +895,8 @@ impl Vault {
         }
         drop(removed);
         for del_id in &to_delete {
-            let blob_path = self.blob_path(del_id);
-            let _ = fs::remove_file(blob_path);
+            let _ = fs::remove_file(self.blob_path(del_id, None));
+            self.prune_blob_revisions(del_id, None, None);
         }
         Ok(())
     }
@@ -881,7 +910,7 @@ impl Vault {
         if meta.kind == ItemKind::Folder {
             return Err(AppError::Message("cannot export a folder as bytes".into()));
         }
-        let raw = self.read_blob(id, &s.key)?;
+        let raw = self.read_blob(&meta, &s.key)?;
         Ok((meta.name.clone(), raw))
     }
 
@@ -923,28 +952,54 @@ impl Vault {
         }
     }
 
-    fn blob_path(&self, id: &str) -> PathBuf {
-        self.blobs_dir.join(format!("{id}.bin"))
+    fn blob_path(&self, id: &str, revision: Option<&str>) -> PathBuf {
+        match revision {
+            Some(revision) => self.blobs_dir.join(format!("{id}.{revision}.bin")),
+            None => self.blobs_dir.join(format!("{id}.bin")),
+        }
     }
 
-    fn write_blob(&self, id: &str, key: &MasterKey, data: &[u8]) -> AppResult<()> {
-        let aad = blob_aad(id);
+    /// Retain the live and backup revisions. A legacy <id>.bin is removed only on delete.
+    fn prune_blob_revisions(&self, id: &str, live: Option<&str>, backup: Option<&str>) {
+        let Ok(blobs) = fs::read_dir(&self.blobs_dir) else {
+            return;
+        };
+        let prefix = format!("{id}.");
+        for entry in blobs.flatten() {
+            let name = entry.file_name();
+            if let Some(revision) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".bin"))
+                && Uuid::parse_str(revision).is_ok()
+                && Some(revision) != live
+                && Some(revision) != backup
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    fn write_blob(&self, id: &str, revision: Option<&str>, key: &MasterKey, data: &[u8]) -> AppResult<()> {
+        let aad = blob_aad(id, revision);
         let ct = crypto::encrypt(key, data, &aad)?;
-        let path = self.blob_path(id);
-        atomic_write(&path, &ct)?;
-        Ok(())
+        atomic_write(&self.blob_path(id, revision), &ct)
     }
 
-    fn read_blob(&self, id: &str, key: &MasterKey) -> AppResult<Vec<u8>> {
-        let path = self.blob_path(id);
+    fn read_blob(&self, item: &ItemPlain, key: &MasterKey) -> AppResult<Vec<u8>> {
+        let revision = item.blob_revision.as_deref();
+        if revision.is_some_and(|revision| Uuid::parse_str(revision).is_err()) {
+            return Err(AppError::Crypto("invalid blob revision".into()));
+        }
+        let path = self.blob_path(&item.id, revision);
         let mut f = File::open(&path).map_err(|_| AppError::NotFound)?;
         let mut blob = Vec::new();
         f.read_to_end(&mut blob)?;
-        let aad = blob_aad(id);
+        let aad = blob_aad(&item.id, revision);
         crypto::decrypt(key, &blob, &aad)
     }
 
-    fn persist(&mut self) -> AppResult<()> {
+    /// Persist the live index and report whether its predecessor became the backup.
+    fn persist(&mut self) -> AppResult<bool> {
         let session = self.session.as_ref().ok_or(AppError::Locked)?;
         let file = self.file.as_mut().ok_or(AppError::NotInitialized)?;
 
@@ -971,9 +1026,9 @@ impl Vault {
         let json = serde_json::to_vec_pretty(&next)
             .map_err(|e| AppError::Io(format!("serialize vault: {e}")))?;
         // Index is the source of truth for unlock — use bak + atomic replace.
-        atomic_write_with_backup(&self.index_path, &json)?;
+        let backup_refreshed = atomic_write_with_backup(&self.index_path, &json)?;
         file.items = next.items;
-        Ok(())
+        Ok(backup_refreshed)
     }
 }
 
@@ -981,8 +1036,11 @@ fn index_aad(id: &str) -> Vec<u8> {
     format!("secretfolder-index:{id}").into_bytes()
 }
 
-fn blob_aad(id: &str) -> Vec<u8> {
-    format!("secretfolder-blob:{id}").into_bytes()
+fn blob_aad(id: &str, revision: Option<&str>) -> Vec<u8> {
+    match revision {
+        Some(revision) => format!("secretfolder-blob:{id}:{revision}").into_bytes(),
+        None => format!("secretfolder-blob:{id}").into_bytes(),
+    }
 }
 
 fn item_to_preview(item: &ItemPlain) -> ItemPreview {
@@ -1162,7 +1220,7 @@ fn atomic_write(path: &Path, data: &[u8]) -> AppResult<()> {
 ///
 /// Never truncates the live `vault.json` in place: a failed write must not
 /// destroy the previous good file (update / crash safety for saved secrets).
-fn atomic_write_with_backup(path: &Path, data: &[u8]) -> AppResult<()> {
+fn atomic_write_with_backup(path: &Path, data: &[u8]) -> AppResult<bool> {
     let parent = path
         .parent()
         .ok_or_else(|| AppError::Io("no parent".into()))?;
@@ -1178,14 +1236,20 @@ fn atomic_write_with_backup(path: &Path, data: &[u8]) -> AppResult<()> {
     // Keep a last-known-good sibling before replacing the live file.
     // replace_file must never delete the live vault before the new bytes
     // are durable at the destination path (see SECURITY.md invariant).
+    let mut backup_refreshed = false;
     if path.exists() {
         let bak = backup_path_for(path);
-        // Best-effort snapshot of the previous good file. Failure here must
-        // not block the save — the live file is still intact until replace.
-        let _ = fs::copy(path, &bak);
+        // Stage a copy so a failed backup write leaves the previous backup intact.
+        let bak_tmp = bak.with_extension("bak.tmp");
+        backup_refreshed = (|| -> AppResult<()> {
+            fs::copy(path, &bak_tmp)?;
+            File::options().write(true).open(&bak_tmp)?.sync_all()?;
+            replace_file(&bak_tmp, &bak)
+        })()
+        .is_ok();
     }
     replace_file(&tmp, path)?;
-    Ok(())
+    Ok(backup_refreshed)
 }
 
 /// Replace `from` → `to` without a delete-then-rename hole.
@@ -1779,6 +1843,42 @@ mod tests {
         let got = v.get_item(&item.id).unwrap();
         assert_eq!(got.text.as_deref(), Some("original"));
         assert_eq!(got.name, "a.txt");
+    }
+
+    #[test]
+    fn failed_text_save_preserves_the_previous_payload_and_metadata() {
+        let (dir, mut v) = test_vault();
+        v.setup("password1234").unwrap();
+        let item = v.create_text("note.txt", "original", None).unwrap();
+        let tmp = dir.path().join("vault.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(v.update_text(&item.id, Some("renamed.txt".into()), "replacement".into()).is_err());
+        fs::remove_dir(&tmp).unwrap();
+        let saved = v.get_item(&item.id).unwrap();
+        assert_eq!(saved.name, "note.txt");
+        assert_eq!(saved.text.as_deref(), Some("original"));
+        assert_eq!(fs::read_dir(dir.path().join("blobs")).unwrap().count(), 1);
+        drop(v);
+        let mut reopened = Vault::open_root(dir.path().to_path_buf()).unwrap();
+        reopened.unlock("password1234").unwrap();
+        assert_eq!(reopened.export_bytes(&item.id).unwrap().1, b"original");
+    }
+
+    #[test]
+    fn fallback_index_can_read_the_previous_text_revision() {
+        let (dir, mut v) = test_vault();
+        v.setup("password1234").unwrap();
+        let item = v.create_text("note.txt", "original", None).unwrap();
+        v.update_text(&item.id, None, "first edit".into()).unwrap();
+        v.update_text(&item.id, None, "second edit".into()).unwrap();
+        v.update_text(&item.id, None, "third edit".into()).unwrap();
+        assert_eq!(v.export_bytes(&item.id).unwrap().1, b"third edit");
+        assert_eq!(fs::read_dir(dir.path().join("blobs")).unwrap().count(), 3);
+        drop(v);
+        fs::remove_file(dir.path().join("vault.json")).unwrap();
+        let mut recovered = Vault::open_root(dir.path().to_path_buf()).unwrap();
+        recovered.unlock("password1234").unwrap();
+        assert_eq!(recovered.export_bytes(&item.id).unwrap().1, b"second edit");
     }
 
     #[test]

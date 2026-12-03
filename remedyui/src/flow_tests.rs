@@ -400,6 +400,25 @@ fn setup_shows_the_recovery_key_once_and_opens_the_vault() {
 }
 
 #[test]
+fn deleting_an_unrelated_row_preserves_unsaved_text() {
+    let mut d = Driver::new();
+    d.set_up();
+    d.click("New folder");
+    d.type_into("Folder name", "Unrelated");
+    d.click("Create");
+    d.click("New text");
+    d.type_into("Text", "stay in the editor");
+    d.click("Remove folder Unrelated");
+    d.click("Delete folder");
+    assert!(!d.names().contains(&"Unrelated".to_owned()));
+    assert!(d.st.dirty.get_untracked().unwrap());
+    d.click("Save");
+    let id = d.id_of("Untitled.txt");
+    let saved = d.st.with(|v| v.get_item(&id)).unwrap();
+    assert_eq!(saved.text.as_deref(), Some("stay in the editor"));
+}
+
+#[test]
 fn folders_text_import_export_rename_and_delete() {
     let mut d = Driver::new();
     d.set_up();

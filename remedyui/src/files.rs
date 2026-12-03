@@ -331,7 +331,7 @@ pub fn files(st: &St, ui: &Ui) -> El {
                     if ids.is_empty() {
                         return false;
                     }
-                    delete_dialog(&s8, &ui8, ids, &ts8.selection);
+                    delete_dialog(&s8, &ui8, ids);
                     true
                 }
                 Key::F(2) => {
@@ -380,9 +380,9 @@ fn item_table(st: &St, ui: &Ui, tstate: &TableState<String>, shown: Signal<Vec<I
         })
         .sort_by(|i: &ItemPreview| SortValue::Text(format!("{}{}", u8::from(i.kind != ItemKind::Folder), i.name))),
         {
-            let (st, sel) = (st.clone(), tstate.selection.clone());
+            let st = st.clone();
             Column::new("actions", t("port.colActions"), 140.0, move |ui: &Ui, i: &ItemPreview| {
-                row_actions(&st, ui, i, &sel)
+                row_actions(&st, ui, i)
             })
         },
         Column::new("size", t("port.colSize"), 90.0, move |ui: &Ui, i: &ItemPreview| {
@@ -459,6 +459,7 @@ fn load_detail(st: &St, id: Option<&str>, detail: Signal<Option<Detail>>) {
             .flatten()
     });
     let Some(item) = item.filter(|i| i.kind != ItemKind::Folder) else {
+        st.text_editor_id.set(None);
         detail.set(None);
         return;
     };
@@ -489,6 +490,12 @@ fn load_detail(st: &St, id: Option<&str>, detail: Signal<Option<Detail>>) {
         }),
     };
     st.dirty.set(false);
+    st.text_editor_id.set(
+        loaded
+            .as_ref()
+            .filter(|detail| detail.item.kind == ItemKind::Text)
+            .map(|detail| detail.item.id.clone()),
+    );
     detail.set(loaded);
 }
 
@@ -518,7 +525,7 @@ fn selection_bar(
                 .child(
                     w::button(&u2, l.t("files.delete"), move || {
                         let ids = sel3.selected.get_untracked().unwrap_or_default();
-                        delete_dialog(&st3, &u3, ids, &sel3);
+                        delete_dialog(&st3, &u3, ids);
                     })
                     .variant("danger"),
                 )
@@ -606,7 +613,7 @@ fn crumbs(st: &St, ui: &Ui, tstate: &TableState<String>) -> El {
 }
 
 /// The open and remove buttons at the end of a row (the shipped list's row actions).
-fn row_actions(st: &St, ui: &Ui, i: &ItemPreview, sel: &remedy_ui::data::Selection<String>) -> El {
+fn row_actions(st: &St, ui: &Ui, i: &ItemPreview) -> El {
     let unit = ui.theme().spacing.unit;
     // Small buttons that fit a table row.
     let small = remedy_ui::style::StylePatch::new()
@@ -631,14 +638,14 @@ fn row_actions(st: &St, ui: &Ui, i: &ItemPreview, sel: &remedy_ui::data::Selecti
             ),
         );
     }
-    let (s, u, id, sel) = (st.clone(), ui.clone(), i.id.clone(), sel.clone());
+    let (s, u, id) = (st.clone(), ui.clone(), i.id.clone());
     let label = if i.kind == ItemKind::Folder {
         l.tv("files.removeFolderAria", &[("name", &i.name)])
     } else {
         l.tv("files.removeItemAria", &[("name", &i.name)])
     };
     row.child(
-        w::button(ui, l.t("files.remove"), move || delete_dialog(&s, &u, vec![id.clone()], &sel))
+        w::button(ui, l.t("files.remove"), move || delete_dialog(&s, &u, vec![id.clone()]))
             .variant("danger")
             .style(small)
             .height(24.0)
@@ -834,12 +841,7 @@ fn name_dialog(st: &St, ui: &Ui, item: Option<ItemPreview>) {
 
 /// Asks before deleting `ids` (saying how much a non-empty folder still holds), then
 /// deletes them.
-fn delete_dialog(
-    st: &St,
-    ui: &Ui,
-    ids: Vec<String>,
-    sel: &remedy_ui::data::Selection<String>,
-) {
+fn delete_dialog(st: &St, ui: &Ui, ids: Vec<String>) {
     let items: Vec<ItemPreview> = st
         .items
         .with_untracked(|v| v.iter().filter(|i| ids.contains(&i.id)).cloned().collect())
@@ -905,7 +907,7 @@ fn delete_dialog(
             if n == 1 { l.t("delete.folderContents") } else { l.t("delete.allContents") },
         )
     };
-    let (s, sel) = (st.clone(), sel.clone());
+    let s = st.clone();
     let _ = w::dialog(
         ui,
         title,
@@ -918,20 +920,25 @@ fn delete_dialog(
                 for i in &items {
                     let cascade = nested.iter().any(|(id, _)| *id == i.id);
                     match s.with(|v| v.delete_item(&i.id, cascade)) {
-                        Ok(()) => ok += 1,
+                        Ok(()) => {
+                            ok += 1;
+                            if s.text_editor_id.get_untracked().ok().flatten().as_ref() == Some(&i.id) {
+                                s.dirty.set(false);
+                            }
+                            if here.as_ref() == Some(&i.id) {
+                                s.folder.set(i.parent_id.clone());
+                            }
+                        }
                         Err(AppError::Locked) => {
                             state::lock(&s);
                             return;
                         }
                         Err(e) => failures.push(format!("{}: {}", i.name, s.lang.err(&e.to_string()))),
                     }
-                    if here.as_deref() == Some(i.id.as_str()) {
-                        s.folder.set(i.parent_id.clone());
-                    }
                 }
-                sel.clear();
-                s.dirty.set(false);
-                state::changed(&s);
+                if ok > 0 {
+                    state::changed(&s);
+                }
                 if let Some(m) = batch_message(&s, &DELETE, ok, &failures) {
                     s.error.set(Some(m));
                 }
@@ -1017,7 +1024,7 @@ fn action_row(
             } else {
                 vec![id.clone()]
             };
-            delete_dialog(&s, &u, ids, &sel);
+            delete_dialog(&s, &u, ids);
         })
         .variant("danger"),
     )
