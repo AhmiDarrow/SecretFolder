@@ -333,12 +333,15 @@ pub fn show(st: &St) {
     }
 }
 
-/// Quits the app (the vault locks as it goes).
+/// Quits the app: the vault locks as it goes, and a secret still on the clipboard is cleared
+/// first (its 30-second timer ends with the app, so it would otherwise stay there).
 pub fn quit(st: &St) {
     let _ = st.with(|v| {
         v.lock();
         Ok(())
     });
+    st.app.clear_secret();
+    st.recovery_key.borrow_mut().take();
     st.app.quit();
 }
 

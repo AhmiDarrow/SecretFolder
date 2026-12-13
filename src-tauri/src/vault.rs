@@ -274,14 +274,25 @@ impl Vault {
 
     pub fn set_idle_lock_secs(&mut self, secs: u64) -> AppResult<()> {
         self.require_unlocked()?;
+        let mut previous = None;
         if let Some(f) = &mut self.file {
-            f.header.idle_lock_secs = secs;
+            previous = Some(std::mem::replace(&mut f.header.idle_lock_secs, secs));
         }
-        if let Some(s) = &mut self.session {
-            s.idle_lock_secs = secs;
-            s.last_activity = Instant::now();
+        let session_previous = self
+            .session
+            .as_mut()
+            .map(|s| std::mem::replace(&mut s.idle_lock_secs, secs));
+        if let Err(e) = self.persist() {
+            // Not saved: keep the setting that is still on disk.
+            if let (Some(f), Some(old)) = (&mut self.file, previous) {
+                f.header.idle_lock_secs = old;
+            }
+            if let (Some(s), Some(old)) = (&mut self.session, session_previous) {
+                s.idle_lock_secs = old;
+            }
+            return Err(e);
         }
-        self.persist()?;
+        self.touch();
         Ok(())
     }
 
@@ -671,9 +682,15 @@ impl Vault {
         };
         {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
-            s.items.insert(id, plain.clone());
+            s.items.insert(id.clone(), plain.clone());
         }
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // Not saved: the folder is not in the vault, so it is not shown either.
+            if let Some(s) = self.session.as_mut() {
+                s.items.remove(&id);
+            }
+            return Err(e);
+        }
         Ok(item_to_preview(&plain))
     }
 
@@ -693,14 +710,19 @@ impl Vault {
                 ));
             }
         }
-        let preview = {
+        let (preview, previous) = {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
             let item = s.items.get_mut(id).ok_or(AppError::NotFound)?;
+            let previous = item.clone();
             item.parent_id = parent;
             item.updated_at = Utc::now().to_rfc3339();
-            item_to_preview(item)
+            (item_to_preview(item), previous)
         };
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // Not saved: the item stays where it is on disk.
+            self.restore_item(previous);
+            return Err(e);
+        }
         Ok(preview)
     }
 
@@ -837,15 +859,27 @@ impl Vault {
         self.require_unlocked()?;
         self.touch();
         let name = sanitize_name(name)?;
-        let preview = {
+        let (preview, previous) = {
             let s = self.session.as_mut().ok_or(AppError::Locked)?;
             let item = s.items.get_mut(id).ok_or(AppError::NotFound)?;
+            let previous = item.clone();
             item.name = name;
             item.updated_at = Utc::now().to_rfc3339();
-            item_to_preview(item)
+            (item_to_preview(item), previous)
         };
-        self.persist()?;
+        if let Err(e) = self.persist() {
+            // Not saved: the item keeps the name it has on disk.
+            self.restore_item(previous);
+            return Err(e);
+        }
         Ok(preview)
+    }
+
+    /// Puts an item back as it was before a change that could not be saved.
+    fn restore_item(&mut self, previous: ItemPlain) {
+        if let Some(s) = self.session.as_mut() {
+            s.items.insert(previous.id.clone(), previous);
+        }
     }
 
     /// Number of items nested under a folder (0 for files / empty folders).
@@ -1928,6 +1962,40 @@ mod tests {
         v.lock();
         assert!(v.unlock("new-password-456").is_err());
         v.unlock("password1234").unwrap();
+    }
+
+    #[test]
+    fn failed_rename_move_folder_and_idle_saves_match_the_disk() {
+        let (dir, mut v) = test_vault();
+        v.setup("password1234").unwrap();
+        let folder = v.create_folder("Taxes", None).unwrap();
+        let note = v.create_text("note.txt", "body", None).unwrap();
+        // Force every index save to fail (temp path is a directory).
+        let tmp = dir.path().join("vault.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(v.rename_item(&note.id, "renamed.txt").is_err());
+        assert!(v.move_item(&note.id, Some(folder.id.clone())).is_err());
+        assert!(v.create_folder("Never saved", None).is_err());
+        assert!(v.set_idle_lock_secs(60).is_err());
+        fs::remove_dir(&tmp).unwrap();
+
+        let check = |v: &mut Vault| {
+            let top = v.list_items_in(None).unwrap();
+            let names: Vec<&str> = top.iter().map(|i| i.name.as_str()).collect();
+            assert_eq!(names, ["Taxes", "note.txt"]);
+            assert!(top.iter().all(|i| i.parent_id.is_none()));
+            assert_eq!(v.status().idle_lock_secs, DEFAULT_IDLE_LOCK_SECS);
+        };
+        check(&mut v);
+        // A later save writes only what was really saved.
+        v.create_text("later.txt", "", None).unwrap();
+        v.lock();
+        let mut reopened = Vault::open_path_for_test(dir.path().to_path_buf()).unwrap();
+        reopened.unlock("password1234").unwrap();
+        let top = reopened.list_items_in(None).unwrap();
+        let names: Vec<&str> = top.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Taxes", "later.txt", "note.txt"]);
+        assert_eq!(reopened.status().idle_lock_secs, DEFAULT_IDLE_LOCK_SECS);
     }
 
     #[test]

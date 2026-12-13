@@ -765,16 +765,49 @@ fn export(st: &St, item: &ItemPreview) {
             };
             let r = (|| {
                 crate::policy::validate_export_path(&dest)?;
-                let (_, data) = s.with(|v| v.export_bytes(&id))?;
+                // The vault open now may not be the default one (`SECRETFOLDER_VAULT`): a
+                // decrypted copy never goes into its folder either.
+                if let Some(root) = &s.root {
+                    crate::policy::validate_export_path_with(&dest, root)?;
+                }
+                // The plaintext is wiped from memory once it is written.
+                let data = zeroize::Zeroizing::new(s.with(|v| v.export_bytes(&id))?.1);
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&dest, data)?;
-                Ok::<(), AppError>(())
+                write_export(&dest, &data)
             })();
             let _ = checked(&s, r);
         },
     );
+}
+
+/// Writes a decrypted copy to `dest`: into a temporary file beside it first (owner-only on
+/// Unix, like the vault's own files should be), then moved over `dest`, so a failed export
+/// never leaves a half-written file or destroys the file it was replacing.
+fn write_export(dest: &std::path::Path, data: &[u8]) -> Result<(), AppError> {
+    use std::io::Write;
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dest.with_file_name(format!(".{name}.secretfolder-export.tmp"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let written = (|| {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, dest)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 /// New folder (`item` is `None`) or rename `item`.
