@@ -5,6 +5,14 @@ All notable changes to SecretFolder are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-13
+
+- Quitting clears a copied secret from the clipboard right away instead of leaving it there.
+- Quitting from the tray, or installing an update, asks first when the text editor has unsaved changes.
+- Exports can't be saved into the folder of the vault that is open. A failed export no longer leaves a half-written file or replaces the file it was saving over.
+- A rename, move, new folder or idle-lock change that can't be saved is undone, so what you see matches the vault on disk.
+- On Linux, new vault folders, the vault's files and exported copies are readable only by your user, and saves hold up better through a power loss.
+
 ## [1.0.3] - 2026-12-03
 
 - A failed vault save keeps the previous saved text and its file details.

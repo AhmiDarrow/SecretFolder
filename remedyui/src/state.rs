@@ -333,13 +333,46 @@ pub fn show(st: &St) {
     }
 }
 
-/// Quits the app (the vault locks as it goes).
+/// Quits the app: the vault locks as it goes, and a secret still on the clipboard is cleared
+/// first (its 30-second timer ends with the app, so it would otherwise stay there).
 pub fn quit(st: &St) {
     let _ = st.with(|v| {
         v.lock();
         Ok(())
     });
+    st.app.clear_secret();
+    st.recovery_key.borrow_mut().take();
     st.app.quit();
+}
+
+/// Runs `then` now, or, while the text editor has unsaved edits, only after the window
+/// (shown and focused for it) asks first: Leave drops the edits and runs `then`, Stay keeps
+/// them and runs `stay`. For what would end the session (quit, installing an update), so
+/// typed text is never thrown away without a word.
+pub fn unless_unsaved(st: &St, then: impl Fn() + 'static, stay: impl Fn() + 'static) {
+    if !st.dirty.get_untracked().unwrap_or(false) {
+        then();
+        return;
+    }
+    show(st);
+    let ui = st.window.borrow().as_ref().and_then(Window::ui);
+    let Some(ui) = ui else {
+        then();
+        return;
+    };
+    let (d, l) = (st.dirty, st.lang);
+    let _ = remedy_ui::widgets::dialog(
+        &ui,
+        l.t("port.unsavedTitle"),
+        l.t("files.unsavedConfirm"),
+        vec![
+            remedy_ui::widgets::DialogButton::new(l.t("port.stay"), "", stay),
+            remedy_ui::widgets::DialogButton::new(l.t("port.leave"), "danger", move || {
+                d.set(false);
+                then();
+            }),
+        ],
+    );
 }
 
 /// Text in a variant of the label style ("" for the plain one).

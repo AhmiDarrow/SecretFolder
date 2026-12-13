@@ -52,7 +52,8 @@ If you need air-gapped operation, do not use Check for updates / Install & resta
 ### Product defaults
 
 - Idle auto-lock (default 15 minutes)
-- Clipboard auto-clear after copy (default 30 seconds)
+- Clipboard auto-clear after copy (default 30 seconds), and at once on lock or quit
+- On Linux, the vault folder SecretFolder creates and the files it writes are readable by your user only; exported copies are too
 - Strict CSP in the WebView
 - Least-privilege Tauri capabilities
 - Separate app identity from SecretSticky (data dir, identifier, AAD, icons, repo)
