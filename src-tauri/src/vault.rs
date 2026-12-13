@@ -1315,10 +1315,8 @@ fn replace_file(from: &Path, to: &Path) -> AppResult<()> {
         // makes the rename itself survive a power loss (best effort: some file systems
         // cannot sync a folder; the old file is still intact either way).
         fs::rename(from, to)?;
-        if let Some(parent) = to.parent() {
-            if let Ok(dir) = File::open(parent) {
-                let _ = dir.sync_all();
-            }
+        if let Some(dir) = to.parent().and_then(|p| File::open(p).ok()) {
+            let _ = dir.sync_all();
         }
         Ok(())
     }
