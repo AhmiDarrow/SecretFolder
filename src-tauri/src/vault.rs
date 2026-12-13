@@ -181,9 +181,9 @@ impl Vault {
     }
 
     pub fn open_root(root: PathBuf) -> AppResult<Self> {
-        fs::create_dir_all(&root)?;
+        create_private_dir_all(&root)?;
         let blobs_dir = root.join("blobs");
-        fs::create_dir_all(&blobs_dir)?;
+        create_private_dir_all(&blobs_dir)?;
         let index_path = root.join("vault.json");
         // Prefer the live vault. If it is missing (crash mid-replace on older
         // builds) but a sibling `.bak` exists, restore it — never treat that as
@@ -1255,7 +1255,7 @@ fn atomic_write(path: &Path, data: &[u8]) -> AppResult<()> {
         path.file_name().and_then(|s| s.to_str()).unwrap_or("blob")
     ));
     {
-        let mut f = File::create(&tmp)?;
+        let mut f = create_private_file(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -1276,7 +1276,7 @@ fn atomic_write_with_backup(path: &Path, data: &[u8]) -> AppResult<bool> {
     // Write + flush temp fully before swapping into place so a power loss
     // cannot leave a half-written live vault as the only copy.
     {
-        let mut f = File::create(&tmp)?;
+        let mut f = create_private_file(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -1311,10 +1311,53 @@ fn replace_file(from: &Path, to: &Path) -> AppResult<()> {
     }
     #[cfg(not(windows))]
     {
-        // POSIX rename replaces atomically on the same filesystem.
+        // POSIX rename replaces atomically on the same filesystem. Syncing the folder
+        // makes the rename itself survive a power loss (best effort: some file systems
+        // cannot sync a folder; the old file is still intact either way).
         fs::rename(from, to)?;
+        if let Some(parent) = to.parent() {
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
         Ok(())
     }
+}
+
+/// Creates a vault folder (and any missing parents). On Unix a folder this creates is
+/// readable by its owner only; folders that already exist are left as they are.
+fn create_private_dir_all(path: &Path) -> AppResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)?;
+    }
+    Ok(())
+}
+
+/// Opens a fresh temporary file for a vault write. On Unix it is readable by its owner
+/// only, so the index and blobs it replaces become owner-only too.
+fn create_private_file(path: &Path) -> AppResult<File> {
+    // A temp file left by an interrupted save is never the live copy; start it afresh so
+    // it takes the permissions below.
+    if path.is_file() {
+        let _ = fs::remove_file(path);
+    }
+    let mut opts = File::options();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    Ok(opts.open(path)?)
 }
 
 #[cfg(windows)]
@@ -1996,6 +2039,26 @@ mod tests {
         let names: Vec<&str> = top.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["Taxes", "later.txt", "note.txt"]);
         assert_eq!(reopened.status().idle_lock_secs, DEFAULT_IDLE_LOCK_SECS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_vault_folders_and_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("fresh-vault");
+        let mut v = Vault::open_path_for_test(root.clone()).unwrap();
+        v.setup("password1234").unwrap();
+        let note = v.create_text("note.txt", "body", None).unwrap();
+        v.update_text(&note.id, None, "edited".into()).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join("blobs")), 0o700);
+        assert_eq!(mode(&root.join("vault.json")), 0o600);
+        assert_eq!(mode(&root.join("vault.json.bak")), 0o600);
+        for blob in fs::read_dir(root.join("blobs")).unwrap() {
+            assert_eq!(mode(&blob.unwrap().path()), 0o600);
+        }
     }
 
     #[test]

@@ -897,6 +897,71 @@ fn images_preview_search_filters_and_unsaved_text_is_never_lost_silently() {
 }
 
 #[test]
+fn quitting_clears_a_copied_secret_and_asks_about_unsaved_text() {
+    let mut d = Driver::new();
+    d.set_up();
+    d.click("New text");
+    d.type_into("Text", "pin 0042");
+    // Quit from the tray with unsaved text: asked first, and Stay keeps the app and the edits.
+    d.host.send(HostEvent::Tray(TrayEvent::Menu(9)));
+    d.frames(2);
+    assert!(d.has("Unsaved changes"), "asked before quitting");
+    d.click("Stay");
+    assert!(!d.host.has_exited(), "still running");
+    assert!(d.st.dirty.get_untracked().unwrap_or(false), "the edits are kept");
+    d.key(
+        Key::Character("s".into()),
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        },
+    );
+    // A copied secret does not outlive the app.
+    d.click("Copy");
+    assert_eq!(d.host.clipboard(), Some(("pin 0042", true)));
+    d.host.send(HostEvent::Tray(TrayEvent::Menu(9)));
+    d.frames(2);
+    assert!(d.host.has_exited(), "quit at once with nothing unsaved");
+    assert!(
+        d.host.clipboard().is_none_or(|(t, _)| t.is_empty()),
+        "cleared on quit"
+    );
+}
+
+#[test]
+fn exports_never_land_in_the_open_vault_folder() {
+    let mut d = Driver::new();
+    d.set_up();
+    d.click("New text");
+    d.type_into("Text", "exported secret");
+    d.click("Save");
+    let root = d._dir.path().join("vault");
+    let before = snapshot(&root);
+    d.host.answer_dialog(vec![root.join("vault.json")]);
+    d.click("Export");
+    assert!(d.error().is_some(), "refused");
+    assert_eq!(snapshot(&root), before, "the vault is untouched");
+    // Elsewhere it is written whole (owner-only on Unix), with no temporary file left.
+    let out = d._dir.path().join("note.txt");
+    std::fs::write(&out, b"older file").expect("write");
+    d.host.answer_dialog(vec![out.clone()]);
+    d.click("Export");
+    assert_eq!(std::fs::read_to_string(&out).ok().as_deref(), Some("exported secret"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(d._dir.path())
+        .expect("dir")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
 fn every_screen_fits_the_smallest_window() {
     let mut d = Driver::new();
     let w = d.win();

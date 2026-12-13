@@ -143,12 +143,25 @@ fn restart(st: &St, u: &Rc<Updater>) {
     let Some(file) = u.file.borrow().clone() else {
         return;
     };
-    // Lock first: the update replaces this program.
-    state::lock(st);
-    match up::apply(&file, &(ASSET.1)()) {
-        Ok(()) => state::quit(st),
-        Err(e) => u.state.set(UpdateState::Failed(e.to_string())),
-    }
+    // Text edited while the update downloaded is asked about too; Stay offers the update
+    // again for later.
+    let (s, u2, u3) = (st.clone(), u.clone(), u.clone());
+    state::unless_unsaved(
+        st,
+        move || {
+            // Lock first: the update replaces this program.
+            state::lock(&s);
+            match up::apply(&file, &(ASSET.1)()) {
+                Ok(()) => state::quit(&s),
+                Err(e) => u2.state.set(UpdateState::Failed(e.to_string())),
+            }
+        },
+        move || {
+            if let Some(rel) = u3.release.borrow().clone() {
+                u3.state.set(UpdateState::Available(rel));
+            }
+        },
+    );
 }
 
 /// The update strip, built again in the new language after a switch (the update's state is
@@ -161,7 +174,12 @@ fn banner(st: &St, ui: &Ui, u: &Rc<Updater>) -> El {
         untrack(|| {
             s2.clear();
             let (a, b, c, d) = (st2.clone(), up2.clone(), st2.clone(), up2.clone());
-            let strip = up::update_banner_with(&u2, up2.state, &texts(&id), move || install(&a, &b), move || restart(&c, &d));
+            // Installing ends the session: unsaved text edits are asked about first.
+            let on_install = move || {
+                let (a2, b2) = (a.clone(), b.clone());
+                state::unless_unsaved(&a, move || install(&a2, &b2), || {});
+            };
+            let strip = up::update_banner_with(&u2, up2.state, &texts(&id), on_install, move || restart(&c, &d));
             let _ = s2.clone().child(strip);
         });
     })

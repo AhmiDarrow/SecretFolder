@@ -345,6 +345,36 @@ pub fn quit(st: &St) {
     st.app.quit();
 }
 
+/// Runs `then` now, or, while the text editor has unsaved edits, only after the window
+/// (shown and focused for it) asks first: Leave drops the edits and runs `then`, Stay keeps
+/// them and runs `stay`. For what would end the session (quit, installing an update), so
+/// typed text is never thrown away without a word.
+pub fn unless_unsaved(st: &St, then: impl Fn() + 'static, stay: impl Fn() + 'static) {
+    if !st.dirty.get_untracked().unwrap_or(false) {
+        then();
+        return;
+    }
+    show(st);
+    let ui = st.window.borrow().as_ref().and_then(Window::ui);
+    let Some(ui) = ui else {
+        then();
+        return;
+    };
+    let (d, l) = (st.dirty, st.lang);
+    let _ = remedy_ui::widgets::dialog(
+        &ui,
+        l.t("port.unsavedTitle"),
+        l.t("files.unsavedConfirm"),
+        vec![
+            remedy_ui::widgets::DialogButton::new(l.t("port.stay"), "", stay),
+            remedy_ui::widgets::DialogButton::new(l.t("port.leave"), "danger", move || {
+                d.set(false);
+                then();
+            }),
+        ],
+    );
+}
+
 /// Text in a variant of the label style ("" for the plain one).
 pub fn label(ui: &remedy_ui::Ui, s: impl remedy_ui::view::IntoProp<String>, variant: &'static str) -> remedy_ui::El {
     remedy_ui::widgets::text(ui, s).variant(variant)

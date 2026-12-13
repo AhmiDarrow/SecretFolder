@@ -44,7 +44,11 @@ pub fn install(st: &St) {
     st.app.clone().on_tray(move |e| match e {
         TrayEvent::Activate | TrayEvent::Menu(SHOW) => state::show(&st),
         TrayEvent::Menu(LOCK) => state::lock(&st),
-        TrayEvent::Menu(QUIT) => state::quit(&st),
+        // Unsaved text edits are asked about first (Stay keeps the app running).
+        TrayEvent::Menu(QUIT) => {
+            let s = st.clone();
+            state::unless_unsaved(&st, move || state::quit(&s), || {});
+        }
         _ => {}
     });
 }
